@@ -21,7 +21,15 @@
                         style="color: #ffcc00; font-weight: bold; margin-top: 10px; font-size: 18px; text-shadow: 2px 2px 4px #000;">
                         WINS: 0</div>
                 </div>
-                <button id="fullscreen-btn" onclick="toggleFullscreen()">Full Screen</button>
+                <div class="menu-options">
+                    <label for="difficulty">Tingkat kesulitan</label>
+                    <select id="difficulty">
+                        <option value="normal">Normal</option>
+                        <option value="hard">Hard</option>
+                        <option value="wni">WNI</option>
+                    </select>
+                    <button id="fullscreen-btn" onclick="toggleFullscreen()">Full Screen</button>
+                </div>
             </div>
             <div class="cards-container">
                 <!-- Karakter akan di-render secara dinamis menggunakan JS -->
@@ -81,7 +89,7 @@
         const viewportEl = document.getElementById('viewport');
         let playerX = 100;
         let pWidth = 200;
-        let windowW = viewportEl.clientWidth;
+        let arenaWidth = viewportEl.clientWidth;
         let facingRight = true;
         let isMovingLeft = false;
         let isMovingRight = false;
@@ -91,6 +99,34 @@
         const playerEl = document.getElementById('player');
         const enemyEl = document.getElementById('enemy');
         const menuEl = document.getElementById('menu');
+        const menuMusic = new Audio('audio/dexter-meme.mp3');
+        menuMusic.loop = true;
+        const effects = {
+            dash: new Audio('audio/discord-nofications.mp3'),
+            win: new Audio('audio/nokotan-yatta.mp3'),
+            lose: new Audio('audio/bruh-sound-effect_WstdzdM.mp3')
+        };
+
+        function playEffect(sound) {
+            sound.currentTime = 0;
+            sound.play().catch(error => {
+                if (error.name !== 'AbortError') console.warn('Efek suara gagal diputar', error);
+            });
+        }
+
+        function playMenuMusic() {
+            if (menuEl.style.display === 'none' || !menuMusic.paused) return;
+            menuMusic.play().catch(error => {
+                if (error.name !== 'NotAllowedError' && error.name !== 'AbortError') {
+                    console.warn('Audio menu gagal diputar', error);
+                }
+            });
+        }
+
+        // Coba lagi saat pengguna berinteraksi jika browser memblokir autoplay.
+        menuEl.addEventListener('click', playMenuMusic);
+        document.addEventListener('keydown', playMenuMusic);
+        playMenuMusic();
         const gameEl = document.getElementById('game');
 
         let playerHp = 100;
@@ -99,19 +135,31 @@
         let enemyX = 500;
         let enemyFacingRight = false;
         let enemyAction = 'stance';
-        let enemyPunchTimer = 0;
+        let enemyNextAttackAt = 0;
+        let enemyDash = null;
+        let nextDashCheck = 0;
+        const dashIntervals = { normal: 1000, hard: 600, wni: 100 };
+        let dashInterval = dashIntervals.normal;
+        const dashChance = 0.4;
+        const dashDuration = 200;
+        let enemyPunchEndsAt = 0;
         let gameActive = true;
         let playerPunchHit = false;
         let enemyPunchHit = false;
         let isPunchingActive = false; // Cooldown state for player
-        let punchCooldownTimer = null;
+        let punchEndsAt = 0;
+        let nextAttackAt = 0;
+        // Hitbox aktif 80% siklus, animasi tetap bisa selesai saat pemulihan.
+        const punchActiveRatio = 0.8;
+        const punchReachRatio = 0.45;
+        gameEl.style.setProperty('--punch-reach', (punchReachRatio * 100) + '%');
 
         // Preloading Images
         function preloadAll() {
             const allImages = [
                 ...backgrounds,
                 'char/balil/balil-card.jpg',
-                'char/pigai/pigai-card.jpg',
+                'char/piguy/piguy-card.jpg',
                 'char/ketuambg/ketua-card.webp',
                 'char/superwok/superwok-card.jpg',
                 'char/ngutangkhamun/ngtn-card.webp'
@@ -205,17 +253,34 @@
         });
 
         function selectChar(charName) {
+            dashInterval = dashIntervals[document.getElementById('difficulty').value] || dashIntervals.normal;
             const randomBg = backgrounds[Math.floor(Math.random() * backgrounds.length)];
             gameEl.style.setProperty('--bg-image', `url('${randomBg}')`);
 
             currentChar = charName;
+            slides.length = 0;
+            punchEndsAt = 0;
+            nextAttackAt = 0;
+            enemyNextAttackAt = 0;
+            enemyDash = null;
+            nextDashCheck = 0;
+            enemyPunchEndsAt = 0;
+            enemyAction = 'stance';
+            enemyPunchHit = false;
+            isPunchingActive = false;
+            playerPunchHit = false;
+            updateHitboxes();
             const otherChars = Object.keys(chars).filter(c => c !== currentChar);
             enemyChar = otherChars[Math.floor(Math.random() * otherChars.length)];
 
             menuEl.style.display = 'none';
+            menuMusic.pause();
+            menuMusic.currentTime = 0;
             gameEl.style.display = 'block';
-            playerX = viewportEl.clientWidth * 0.1;
-            enemyX = viewportEl.clientWidth * 0.7;
+            arenaWidth = viewportEl.clientWidth;
+            pWidth = playerEl.offsetWidth;
+            playerX = arenaWidth * 0.1;
+            enemyX = Math.min(arenaWidth * 0.7, arenaWidth - pWidth + 80);
             facingRight = true;
             enemyFacingRight = false;
 
@@ -243,9 +308,11 @@
         }
 
         function goBack() {
+            for (const sound of Object.values(effects)) sound.pause();
             if (window.startFreezeTimer) clearTimeout(window.startFreezeTimer);
             gameEl.style.display = 'none';
             menuEl.style.display = 'flex';
+            playMenuMusic();
             document.getElementById('game-over-screen').style.display = 'none';
             stopGameLoop();
         }
@@ -264,32 +331,40 @@
             }
         }
 
-        function handleInput() {
+        function walkStep(speed) {
+            // Acuan desktop: arena 1280 px dan karakter 320 px.
+            return speed * Math.min(1, pWidth / 320, arenaWidth / 1280);
+        }
+
+        function handleInput(sliding) {
             const charData = chars[currentChar];
-            if (isPunching && !isPunchingActive) {
+            const now = performance.now();
+            isPunchingActive = now < punchEndsAt;
+            if (isPunching && now >= nextAttackAt) {
+                // Pertahankan ritme WebP saat tombol ditahan meski tick game 25 ms.
+                const continuing = charData.punchFrames > 1 && nextAttackAt > 0 &&
+                    now - nextAttackAt < 25;
+                const start = continuing ? nextAttackAt : now;
+                nextAttackAt = start + charData.atkDelay;
+                punchEndsAt = start + charData.atkDelay * punchActiveRatio;
                 isPunchingActive = true;
+                playerPunchHit = false;
                 setAction('punch');
 
-                // Reset to stance/run after animation duration
-                if (punchCooldownTimer) clearTimeout(punchCooldownTimer);
-                punchCooldownTimer = setTimeout(() => {
-                    isPunchingActive = false;
-                }, charData.punchDuration);
-
-            } else if (!isPunchingActive && (isMovingLeft || isMovingRight)) {
-                setAction('run');
+            } else if (!isPunchingActive && !sliding && (isMovingLeft || isMovingRight)) {
+                if (!(charData.punchFrames > 1 && now < nextAttackAt)) setAction('run');
                 if (isMovingLeft) {
-                    playerX -= charData.speed;
+                    playerX -= walkStep(charData.speed);
                     facingRight = false;
                     if (playerX < -80) playerX = -80;
                 }
                 if (isMovingRight) {
-                    playerX += charData.speed;
+                    playerX += walkStep(charData.speed);
                     facingRight = true;
                     if (playerX > viewportEl.clientWidth - (pWidth - 80)) playerX = viewportEl.clientWidth - (pWidth - 80);
                 }
                 updateTransform();
-            } else if (!isPunchingActive) {
+            } else if (!isPunchingActive && !(charData.punchFrames > 1 && now < nextAttackAt)) {
                 setAction('stance');
             }
         }
@@ -301,99 +376,153 @@
             else enemyEl.className = 'flipped';
         }
 
-        function handleEnemyAI() {
+        function updateEnemyDash(now, distance, reach, sliding) {
+            if (sliding || slides.some(slide => slide.target === enemyEl)) {
+                enemyDash = null;
+                return false;
+            }
+            if (!enemyDash) {
+                const front = facingRight ? distance : -distance;
+                if (now < nextDashCheck || now < enemyNextAttackAt ||
+                    front <= 0 || front > reach * 1.8) return false;
+                const end = playerX + (facingRight ? -1 : 1) * reach * 0.8;
+                if (end < -80 || end > viewportEl.clientWidth - pWidth + 80) return false;
+                nextDashCheck = now + dashInterval;
+                if (Math.random() >= dashChance) return false;
+                enemyDash = { start: now, from: enemyX, end };
+                playEffect(effects.dash);
+            }
+            const { start, from, end } = enemyDash;
+            const t = Math.min(1, (now - start) / dashDuration);
+            enemyX = from + (end - from) * (1 - Math.cos(Math.PI * t)) / 2;
+            enemyFacingRight = end > from;
+            enemyAction = 'run';
+            if (t === 1) {
+                enemyDash = null;
+                enemyFacingRight = playerX > enemyX;
+                enemyAction = 'stance';
+            }
+            return true;
+        }
+
+        function handleEnemyAI(sliding) {
             if (!enemyChar) return;
             const charWidth = playerEl.offsetWidth;
             const distance = enemyX - playerX;
             const absDist = Math.abs(distance);
-            const reach = charWidth * 0.45;
+            const reach = charWidth * punchReachRatio;
 
-            // Jika musuh sedang memukul, biarkan durasinyaselesai
-            if (enemyPunchTimer > 0) {
+            const now = performance.now();
+            if (now < enemyPunchEndsAt) {
                 enemyAction = 'punch';
-                enemyPunchTimer--;
-            } else {
+            } else if (!updateEnemyDash(now, distance, reach, sliding)) {
                 // Jika tidak sedang memukul, tentukan gerakan
-                if (absDist > reach) {
+                if (distance !== 0) enemyFacingRight = distance < 0;
+                if (absDist > reach + hitTolerance) {
+                    if (sliding) {
+                        enemyAction = 'stance';
+                        enemyEl.style.backgroundImage = `url('${chars[enemyChar].stance}')`;
+                        return;
+                    }
                     enemyAction = 'run';
                     if (distance > 0) {
-                        enemyX -= (chars[enemyChar].speed - 2);
+                        enemyX -= walkStep(chars[enemyChar].speed - 2);
                         enemyFacingRight = false;
                     } else {
-                        enemyX += (chars[enemyChar].speed - 2);
+                        enemyX += walkStep(chars[enemyChar].speed - 2);
                         enemyFacingRight = true;
                     }
                 } else {
                     // Jika dalam jangkauan, ada peluang untuk memukul
-                    if (Math.random() < 0.05) {
+                    if (now >= enemyNextAttackAt && Math.random() < 0.05) {
                         enemyAction = 'punch';
-                        // Hitung frame berdasarkan 40 FPS (1000ms / 40 = 25ms per frame)
-                        enemyPunchTimer = Math.floor(chars[enemyChar].punchDuration / 25);
+                        enemyPunchHit = false;
+                        const delay = chars[enemyChar].atkDelay;
+                        enemyNextAttackAt = now + delay;
+                        enemyPunchEndsAt = now + delay * punchActiveRatio;
                     } else {
                         enemyAction = 'stance';
                     }
                 }
             }
-            enemyEl.style.backgroundImage = `url('${chars[enemyChar][enemyAction]}')`;
+            const finishingPunch = chars[enemyChar].punchFrames > 1 &&
+                now < enemyNextAttackAt;
+            const sprite = finishingPunch ? 'punch' : enemyAction;
+            enemyEl.style.backgroundImage = `url('${chars[enemyChar][sprite]}')`;
+        }
+
+        // Toleransi pembulatan posisi subpiksel pada batas hitbox.
+        const hitTolerance = 0.5;
+        function inPunchRange(attackerX, targetX, right, reach) {
+            const forward = right ? targetX - attackerX : attackerX - targetX;
+            return forward >= -hitTolerance && forward <= reach + hitTolerance;
+        }
+
+        const slides = [];
+        function queueKnockback(target, attacker, right) {
+            if (!attacker.knockback) return;
+            slides.push({
+                target,
+                start: performance.now() + attacker.knockbackDelay,
+                distance: attacker.knockback * (right ? 1 : -1),
+                duration: 200 + 100 * attacker.knockback,
+                progress: 0
+            });
+        }
+
+        function slideFighter(target, x, now) {
+            const size = playerEl.offsetWidth;
+            const edge = viewportEl.clientWidth - size + 80;
+            for (let i = slides.length - 1; i >= 0; i--) {
+                const slide = slides[i];
+                if (slide.target !== target || now < slide.start) continue;
+                const t = Math.min(1, (now - slide.start) / slide.duration);
+                // Terapkan selisih per frame agar posisi hitbox mengikuti perlambatan.
+                const progress = 1 - (1 - t) ** 3;
+                x += size * slide.distance * (progress - slide.progress);
+                slide.progress = progress;
+                if (t === 1 || x <= -80 || x >= edge) slides.splice(i, 1);
+                x = Math.max(-80, Math.min(x, edge));
+            }
+            return x;
         }
 
         function checkHit() {
             const charWidth = playerEl.offsetWidth;
-            const distance = Math.abs(playerX - enemyX);
-            const reach = charWidth * 0.45;
+            const reach = charWidth * punchReachRatio;
             pWidth = charWidth;
 
             // Player hitting enemy
-            if (isPunchingActive && !playerPunchHit) {
-                if (distance < reach && ((facingRight && enemyX > playerX) || (!facingRight && enemyX < playerX))) {
+            if (!enemyDash && isPunchingActive && !playerPunchHit) {
+                if (inPunchRange(playerX, enemyX, facingRight, reach)) {
                     const charData = chars[currentChar];
                     enemyHp -= charData.damage;
                     playerPunchHit = true;
-                    new Audio('ugh.mp3').play().catch(e => console.log(e));
+                    new Audio('audio/ugh.mp3').play().catch(e => console.log(e));
 
-                    // Knockback enemy based on attacker's knockback value after delay
-                    setTimeout(() => {
-                        if (!gameActive) return;
-                        const knockbackDist = charWidth * charData.knockback;
-                        if (facingRight) enemyX += knockbackDist;
-                        else enemyX -= knockbackDist;
+                    queueKnockback(enemyEl, charData, facingRight);
 
-                        if (enemyX < -80) enemyX = -80;
-                        if (enemyX > viewportEl.clientWidth - (pWidth - 80)) enemyX = viewportEl.clientWidth - (pWidth - 80);
-                    }, charData.knockbackDelay);
-
-                    checkGameOver();
                 }
             }
-            if (!isPunchingActive) playerPunchHit = false;
 
             if (enemyAction === 'punch' && !enemyPunchHit) {
-                if (distance < reach && ((enemyFacingRight && playerX > enemyX) || (!enemyFacingRight && playerX < enemyX))) {
+                if (inPunchRange(enemyX, playerX, enemyFacingRight, reach)) {
                     const enemyCharData = chars[enemyChar];
                     playerHp -= enemyCharData.damage;
                     enemyPunchHit = true;
-                    new Audio('ugh.mp3').play().catch(e => console.log(e));
+                    new Audio('audio/ugh.mp3').play().catch(e => console.log(e));
 
-                    // Knockback player based on enemy's knockback value after delay
-                    setTimeout(() => {
-                        if (!gameActive) return;
-                        const knockbackDist = charWidth * enemyCharData.knockback;
-                        if (enemyFacingRight) playerX += knockbackDist;
-                        else playerX -= knockbackDist;
+                    queueKnockback(playerEl, enemyCharData, enemyFacingRight);
 
-                        if (playerX < -80) playerX = -80;
-                        if (playerX > viewportEl.clientWidth - (pWidth - 80)) playerX = viewportEl.clientWidth - (pWidth - 80);
-                    }, enemyCharData.knockbackDelay);
-
-                    checkGameOver();
                 }
             }
             if (enemyAction !== 'punch') enemyPunchHit = false;
             updateHpUI();
+            checkGameOver();
         }
 
         function checkGameOver() {
-            if (playerHp <= 0 || enemyHp <= 0) {
+            if (gameActive && (playerHp <= 0 || enemyHp <= 0)) {
                 gameActive = false;
                 const goScreen = document.getElementById('game-over-screen');
                 const goTitle = document.getElementById('game-over-title');
@@ -401,9 +530,11 @@
                 if (playerHp <= 0) {
                     goTitle.innerText = "KAMU KALAH!";
                     goTitle.className = "lose-text";
+                    playEffect(effects.lose);
                 } else {
                     goTitle.innerText = "KAMU MENANG!";
                     goTitle.className = "win-text";
+                    playEffect(effects.win);
                     winCount++;
                     localStorage.setItem('winCount', winCount);
                     updateWinDisplay();
@@ -416,10 +547,23 @@
         }
 
         function gameLoop() {
-            if (!gameActive) return;
-            handleInput();
-            handleEnemyAI();
+            if (!gameActive && !slides.length) return;
+            const now = performance.now();
+            const oldPlayerX = playerX;
+            const oldEnemyX = enemyX;
+            if (slides.length) {
+                playerX = slideFighter(playerEl, playerX, now);
+                enemyX = slideFighter(enemyEl, enemyX, now);
+            }
+            if (!gameActive) {
+                updateTransform();
+                updateEnemyTransform();
+                return;
+            }
+            handleInput(playerX !== oldPlayerX);
+            handleEnemyAI(enemyX !== oldEnemyX);
             checkHit();
+            if (gameEl.classList.contains('show-hitboxes')) updateHitboxes();
             updateTransform();
             updateEnemyTransform();
         }
@@ -427,7 +571,6 @@
         function startGameLoop() {
             clearInterval(moveInterval);
             moveInterval = setInterval(gameLoop, 1000 / 40); // ~40 FPS for smooth movement
-            windowW = viewportEl.clientWidth;
         }
 
         function stopGameLoop() {
@@ -469,12 +612,24 @@
         addInputListeners(btnRight, false, true, false);
         addInputListeners(btnPunch, false, false, true);
 
+        function updateHitboxes() {
+            playerEl.toggleAttribute('data-attacking', isPunchingActive);
+            enemyEl.toggleAttribute('data-attacking', enemyAction === 'punch');
+        }
+
         // Keyboard support
         window.addEventListener('keydown', (e) => {
             if (gameEl.style.display !== 'block') return;
+            if (e.code === 'Digit1' || e.code === 'Numpad1') {
+                if (!e.repeat && gameEl.classList.toggle('show-hitboxes')) updateHitboxes();
+                return;
+            }
             if (e.key === 'ArrowLeft' || e.key === 'a') isMovingLeft = true;
             if (e.key === 'ArrowRight' || e.key === 'd') isMovingRight = true;
-            if (e.code === 'Space' || e.key === 'j') isPunching = true;
+            if (e.code === 'Space' || e.key === 'j') {
+                e.preventDefault();
+                isPunching = true;
+            }
         });
         window.addEventListener('keyup', (e) => {
             if (e.key === 'ArrowLeft' || e.key === 'a') isMovingLeft = false;
@@ -482,7 +637,27 @@
             if (e.code === 'Space' || e.key === 'j') isPunching = false;
         });
 
-        window.addEventListener('resize', () => windowW = viewportEl.clientWidth);
+        window.addEventListener('blur', () => {
+            isMovingLeft = isMovingRight = isPunching = false;
+        });
+
+        // Pertahankan posisi relatif pusat karakter saat ukuran arena berubah.
+        new ResizeObserver(() => {
+            const width = viewportEl.clientWidth;
+            const size = playerEl.offsetWidth;
+            if (!width || !size || !arenaWidth) return;
+            enemyDash = null;
+            const reposition = x => {
+                const center = (x + pWidth / 2) * width / arenaWidth;
+                return Math.max(-80, Math.min(center - size / 2, width - size + 80));
+            };
+            playerX = reposition(playerX);
+            enemyX = reposition(enemyX);
+            arenaWidth = width;
+            pWidth = size;
+            playerEl.style.left = playerX + 'px';
+            enemyEl.style.left = enemyX + 'px';
+        }).observe(viewportEl);
 
         let currentZoom = parseFloat(localStorage.getItem('savedZoom')) || 1;
 

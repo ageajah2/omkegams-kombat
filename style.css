@@ -15,12 +15,10 @@ html {
 
 #viewport {
     position: relative;
-    width: 100vw;
-    height: 56.25vw;
-    /* 9/16 * 100 */
-    max-width: 177.78vh;
-    /* 16/9 * 100 */
-    max-height: 100vh;
+    width: 100%;
+    /* Pertahankan tinggi 16:9 di layar sempit, isi layar ultrawide. */
+    height: min(56.25vw, 100vh);
+    height: min(56.25vw, 100dvh);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -77,6 +75,17 @@ html {
     gap: 5px;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+    .title-group {
+        animation: titleSway 1.2s ease-in-out infinite alternate;
+    }
+}
+
+@keyframes titleSway {
+    from { transform: translateX(-3px) rotate(-6deg); }
+    to { transform: translateX(3px) rotate(6deg); }
+}
+
 .orientation-hint {
     color: #ffcc00;
     margin: 0;
@@ -102,6 +111,25 @@ html {
     margin: 0;
     font-size: 28px;
     opacity: 0.9;
+}
+
+.menu-options {
+    display: grid;
+    gap: 6px;
+    color: #ffcc00;
+    font-size: clamp(11px, 2vh, 15px);
+    font-weight: bold;
+    text-align: center;
+}
+
+#difficulty {
+    color: #111;
+    background: #ffcc00;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 8px;
+    font: inherit;
+    cursor: pointer;
 }
 
 #fullscreen-btn {
@@ -224,14 +252,38 @@ html {
     transform: scaleX(-1);
 }
 
+/* Hit detection uses each fighter's center and forward reach. */
+.show-hitboxes :is(#player, #enemy) {
+    transition: none;
+}
+
+.show-hitboxes :is(#player, #enemy)::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 50%;
+    width: var(--punch-reach);
+    box-sizing: border-box;
+    pointer-events: none;
+    border: 2px dashed #4effff;
+    border-left: 3px solid white;
+    background: rgba(0, 220, 255, 0.15);
+}
+
+.show-hitboxes :is(#player, #enemy)[data-attacking]::after {
+    border-color: #ff493c;
+    border-style: solid;
+    border-left-color: white;
+    background: rgba(255, 50, 30, 0.32);
+}
+
 /* Mobile Controls */
 #controls {
     position: absolute;
-    bottom: 30px;
+    bottom: 50px;
     width: 100%;
     display: flex;
     justify-content: space-between;
-    padding: 0 40px;
+    padding: 0 clamp(40px, 5vw, 72px);
     box-sizing: border-box;
     user-select: none;
     z-index: 10;
@@ -485,8 +537,8 @@ html {
     }
 
     #controls {
-        bottom: 8px;
-        padding: 0 15px;
+        bottom: 25px;
+        padding: 0 clamp(15px, 4vw, 36px);
     }
 
     #back-btn {
